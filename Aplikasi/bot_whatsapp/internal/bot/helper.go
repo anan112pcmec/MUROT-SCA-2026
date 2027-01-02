@@ -364,6 +364,8 @@ func (b *Bot) TranslateEventMessage(ctx context.Context, evt *events.Message) ms
 
 	bot_session := b.IdBotSession.String()
 	msg.SessionID = &bot_session
+	fls := false;
+	msg.Seen = &fls
 
 	return msg
 }
@@ -391,6 +393,7 @@ func buildSimpleMedia(category, mimeType string, sizeBytes int64, filename strin
 	} else {
 		log.Printf("[buildSimpleMedia] extension kosong: category=%s mime=%q filename=%q", category, mimeType, filename)
 	}
+	
 	return m
 }
 
