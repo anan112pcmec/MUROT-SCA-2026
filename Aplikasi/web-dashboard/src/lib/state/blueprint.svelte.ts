@@ -2122,6 +2122,14 @@ export namespace GlobalBlueprint {
       }
 
       state.getSessionStorage();
+
+      if (Object.keys(state.messages ?? {}).length === 0) {
+        const userId = uds.u?.id;
+        if (userId) {
+          void state.Get(userId, 0);
+        }
+      }
+
       return state;
     };
 

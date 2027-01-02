@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/gofiber/contrib/websocket"
 	"github.com/google/uuid"
@@ -14,7 +15,6 @@ import (
 	"Murot-pa/bot-whatsapp/internal/cache"
 	websocket_event "Murot-pa/bot-whatsapp/internal/server/websocket/event"
 	pg_models "Murot-pa/bot-whatsapp/internal/storage/postgres/models"
-
 )
 
 func (w *Websocket) actionPairing(ctx context.Context, r *WsFromUserRequest, c *websocket.Conn) int {
@@ -80,17 +80,30 @@ func (w *Websocket) actionCheckStatus(ctx context.Context, r *WsFromUserRequest,
 
 	ud, cacheStatus := cache.GlobalUsersDataCache.GetData(userID)
 	if cacheStatus == http.StatusOK && ud != nil {
-		// Kirim event dulu sebelum AddWebsocketConnection agar koneksi yang gagal ditulis
-		// tidak ikut tersimpan di cache dan menghindari race dengan goroutine bot pada koneksi baru.
-		if err := c.WriteJSON(websocket_event.NewValidateSessionStatusEvent(websocket_event.Connected)); err != nil {
-			log.Printf("[%s] error: failed to send connected status (user_id=%s, err=%v)", services, userID, err)
-			return http.StatusInternalServerError
-		}
+		// Assign koneksi baru dulu (otomatis replace & close koneksi lama di AddWebsocketConnection).
 		ud.AddWebsocketConnection(c)
+
+		if status := ud.SendToWebsocket(websocket_event.NewValidateSessionStatusEvent(websocket_event.Connected)); status != http.StatusOK {
+			log.Printf("[%s] error: failed to send connected status (user_id=%s, status=%d)", services, userID, status)
+			return status
+		}
+
+		// Ambil salinan PairingCode di bawah RLock, lepas dulu sebelum SendToWebsocket (yang mengunci Lock).
+		ud.Mutex.RLock()
+		pairingCode := strings.TrimSpace(ud.PairingCode)
+		ud.Mutex.RUnlock()
+
+		if pairingCode != "" {
+			if status := ud.SendToWebsocket(websocket_event.NewPairingEvent(websocket_event.Code, &pairingCode)); status != http.StatusOK {
+				log.Printf("[%s] warn: failed to send pairing code (user_id=%s, status=%d)", services, userID, status)
+			}
+		}
+
 		log.Printf("[%s] user_id=%s in_cache=%v status=%s", services, userID, true, websocket_event.Connected)
 		return http.StatusOK
 	}
 
+	// Cabang ini belum ada user di cache (tidak ada goroutine bot yang pegang c), jadi aman.
 	if err := c.WriteJSON(websocket_event.NewValidateSessionStatusEvent(websocket_event.NotConnected)); err != nil {
 		log.Printf("[%s] warn: failed to send not connected status (user_id=%s, err=%v)", services, userID, err)
 		return http.StatusInternalServerError

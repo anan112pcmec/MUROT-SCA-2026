@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"log"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -19,6 +20,32 @@ import (
 	ms_models "Murot-pa/bot-whatsapp/internal/storage/meilisearch/models"
 	pg_models "Murot-pa/bot-whatsapp/internal/storage/postgres/models"
 )
+
+func unwrapMessage(msg *waE2E.Message) *waE2E.Message {
+	for msg != nil {
+		switch {
+		case msg.GetDeviceSentMessage() != nil:
+			msg = msg.GetDeviceSentMessage().GetMessage()
+		case msg.GetEphemeralMessage() != nil:
+			msg = msg.GetEphemeralMessage().GetMessage()
+		case msg.GetViewOnceMessage() != nil:
+			msg = msg.GetViewOnceMessage().GetMessage()
+		case msg.GetViewOnceMessageV2() != nil:
+			msg = msg.GetViewOnceMessageV2().GetMessage()
+		case msg.GetViewOnceMessageV2Extension() != nil:
+			msg = msg.GetViewOnceMessageV2Extension().GetMessage()
+		case msg.GetDocumentWithCaptionMessage() != nil:
+			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
+		case msg.GetEditedMessage() != nil:
+			msg = msg.GetEditedMessage().GetMessage()
+		case msg.GetProtocolMessage() != nil && msg.GetProtocolMessage().GetEditedMessage() != nil:
+			msg = msg.GetProtocolMessage().GetEditedMessage()
+		default:
+			return msg
+		}
+	}
+	return nil
+}
 
 func hasQuotedContext(waMsg *waE2E.Message) bool {
 	if waMsg == nil {
@@ -42,22 +69,149 @@ func hasQuotedContext(waMsg *waE2E.Message) bool {
 	return false
 }
 
+var mimeToExt = map[string]string{
+	// FOTO / IMAGE
+	"image/jpeg":               ".jpg",
+	"image/jpg":                ".jpg",
+	"image/pjpeg":              ".jpg",
+	"image/png":                ".png",
+	"image/webp":               ".webp",
+	"image/gif":                ".gif",
+	"image/bmp":                ".bmp",
+	"image/x-ms-bmp":           ".bmp",
+	"image/tiff":               ".tiff",
+	"image/tif":                ".tif",
+	"image/heic":               ".heic",
+	"image/heif":               ".heif",
+	"image/heic-sequence":      ".heic",
+	"image/heif-sequence":      ".heif",
+	"image/avif":               ".avif",
+	"image/svg+xml":            ".svg",
+	"image/x-icon":             ".ico",
+	"image/vnd.microsoft.icon": ".ico",
+	"image/x-raw":              ".raw",
+	"image/x-canon-cr2":        ".cr2",
+	"image/x-nikon-nef":        ".nef",
+	"image/x-sony-arw":         ".arw",
+	"image/x-adobe-dng":        ".dng",
+
+	// VIDEO
+	"video/mp4":        ".mp4",
+	"video/x-matroska": ".mkv",
+	"video/avi":        ".avi",
+	"video/x-msvideo":  ".avi",
+	"video/quicktime":  ".mov",
+	"video/x-ms-wmv":   ".wmv",
+	"video/x-flv":      ".flv",
+	"video/webm":       ".webm",
+	"video/x-m4v":      ".m4v",
+	"video/3gpp":       ".3gp",
+	"video/3gpp2":      ".3g2",
+	"video/mpeg":       ".mpeg",
+	"video/mp2t":       ".ts",
+	"video/mts":        ".mts",
+	"video/m2ts":       ".m2ts",
+	"video/dvd":        ".vob",
+	"video/x-ms-vob":   ".vob",
+	"video/ogg":        ".ogv",
+
+	// AUDIO
+	"audio/mpeg":       ".mp3",
+	"audio/mp3":        ".mp3",
+	"audio/ogg":        ".ogg",
+	"audio/opus":       ".opus",
+	"audio/mp4":        ".m4a",
+	"audio/x-m4a":      ".m4a",
+	"audio/wav":        ".wav",
+	"audio/x-wav":      ".wav",
+	"audio/wave":       ".wav",
+	"audio/flac":       ".flac",
+	"audio/x-flac":     ".flac",
+	"audio/aac":        ".aac",
+	"audio/x-aac":      ".aac",
+	"audio/x-ms-wma":   ".wma",
+	"audio/amr":        ".amr",
+	"audio/aiff":       ".aiff",
+	"audio/x-aiff":     ".aif",
+	"audio/x-caf":      ".caf",
+	"audio/midi":       ".mid",
+	"audio/x-midi":     ".midi",
+	"audio/webm":       ".weba",
+	"audio/x-matroska": ".mka",
+
+	// DOCUMENT
+	"application/pdf":                                                           ".pdf",
+	"application/msword":                                                        ".doc",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   ".docx",
+	"application/vnd.ms-excel":                                                  ".xls",
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
+	"application/vnd.ms-powerpoint":                                             ".ppt",
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+	"application/vnd.oasis.opendocument.text":                                   ".odt",
+	"application/vnd.oasis.opendocument.spreadsheet":                            ".ods",
+	"application/vnd.oasis.opendocument.presentation":                           ".odp",
+	"application/rtf":                                                           ".rtf",
+	"text/rtf":                                                                  ".rtf",
+	"text/plain":                                                                ".txt",
+	"text/csv":                                                                  ".csv",
+	"text/tab-separated-values":                                                 ".tsv",
+	"text/markdown":                                                             ".md",
+	"text/x-markdown":                                                           ".md",
+	"application/epub+zip":                                                      ".epub",
+	"application/x-mobipocket-ebook":                                            ".mobi",
+	"application/vnd.ms-xpsdocument":                                            ".xps",
+	"application/oxps":                                                          ".oxps",
+	"application/vnd.apple.pages":                                               ".pages",
+	"application/x-iwork-pages-sffpages":                                        ".pages",
+	"application/vnd.apple.numbers":                                             ".numbers",
+	"application/x-iwork-numbers-sffnumbers":                                    ".numbers",
+	"application/vnd.apple.keynote":                                             ".key",
+	"application/x-iwork-keynote-sffkey":                                        ".key",
+}
+
 func pickExt(mimeType, filename string) string {
+	// 1. Cek dari nama file terlebih dahulu
 	if filename != "" {
-		if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), "."); ext != "" {
-			return ext
-		}
-	}
-	if mimeType != "" {
-		clean := strings.Split(mimeType, ";")[0]
-		if exts, err := mime.ExtensionsByType(clean); err == nil && len(exts) > 0 {
-			ext := strings.TrimPrefix(strings.ToLower(exts[0]), ".")
-			if ext == "jpe" {
-				return "jpg"
+		if ext := strings.ToLower(strings.TrimSpace(filepath.Ext(filename))); ext != "" {
+			if ext == ".jpe" || ext == ".jfif" {
+				return ".jpg"
 			}
 			return ext
 		}
 	}
+
+	// 2. Cek dari mimeType (handle parameter seperti "; codecs=opus")
+	if mimeType != "" {
+		rawLower := strings.ToLower(strings.TrimSpace(mimeType))
+		clean := strings.TrimSpace(strings.Split(rawLower, ";")[0])
+
+		// Kasus khusus voice note WhatsApp: audio/ogg; codecs=opus
+		if clean == "audio/ogg" && strings.Contains(rawLower, "opus") {
+			return ".opus"
+		}
+
+		if ext, ok := mimeToExt[clean]; ok {
+			return ext
+		}
+
+		// 3. Fallback ke OS mime database
+		if exts, err := mime.ExtensionsByType(clean); err == nil && len(exts) > 0 {
+			ext := strings.ToLower(strings.TrimSpace(exts[0]))
+			if !strings.HasPrefix(ext, ".") {
+				ext = "." + ext
+			}
+			switch ext {
+			case ".jpe", ".jfif":
+				return ".jpg"
+			case ".oga":
+				return ".ogg"
+			case ".mpga":
+				return ".mp3"
+			}
+			return ext
+		}
+	}
+
 	return ""
 }
 
@@ -69,7 +223,7 @@ func (b *Bot) TranslateEventMessage(ctx context.Context, evt *events.Message) ms
 
 	// id dan wa_message_id
 	if evt.Info.ID != "" {
-		id := string(b.UserId.String() + "_" + *proto.String(evt.Info.ID))
+		id := b.UserId.String() + "_" + evt.Info.ID
 		msg.ID = &id
 		msg.WAMessageID = proto.String(evt.Info.ID)
 	}
@@ -116,8 +270,8 @@ func (b *Bot) TranslateEventMessage(ctx context.Context, evt *events.Message) ms
 	isFromMe := evt.Info.IsFromMe
 	msg.IsFromMe = proto.Bool(isFromMe)
 
-	// text & media dari *waE2E.Message
-	waMsg := evt.Message
+	// text & media dari *waE2E.Message (unwrap wrapper protobuf dulu)
+	waMsg := unwrapMessage(evt.Message)
 	if waMsg == nil {
 		msg.IsBotReply = proto.Bool(false)
 		msg.HasMedia = proto.Bool(false)
@@ -153,7 +307,9 @@ func (b *Bot) TranslateEventMessage(ctx context.Context, evt *events.Message) ms
 	if img := waMsg.GetImageMessage(); img != nil {
 		var buf []byte
 		if b != nil && b.Client != nil {
-			if data, err := b.Client.Download(ctx, img); err == nil {
+			if data, err := b.Client.Download(ctx, img); err != nil {
+				log.Printf("[TranslateEventMessage] download IMAGE failed (id=%s): %v", evt.Info.ID, err)
+			} else {
 				buf = data
 			}
 		}
@@ -162,7 +318,9 @@ func (b *Bot) TranslateEventMessage(ctx context.Context, evt *events.Message) ms
 	if vid := waMsg.GetVideoMessage(); vid != nil {
 		var buf []byte
 		if b != nil && b.Client != nil {
-			if data, err := b.Client.Download(ctx, vid); err == nil {
+			if data, err := b.Client.Download(ctx, vid); err != nil {
+				log.Printf("[TranslateEventMessage] download VIDEO failed (id=%s): %v", evt.Info.ID, err)
+			} else {
 				buf = data
 			}
 		}
@@ -171,7 +329,9 @@ func (b *Bot) TranslateEventMessage(ctx context.Context, evt *events.Message) ms
 	if aud := waMsg.GetAudioMessage(); aud != nil {
 		var buf []byte
 		if b != nil && b.Client != nil {
-			if data, err := b.Client.Download(ctx, aud); err == nil {
+			if data, err := b.Client.Download(ctx, aud); err != nil {
+				log.Printf("[TranslateEventMessage] download AUDIO failed (id=%s): %v", evt.Info.ID, err)
+			} else {
 				buf = data
 			}
 		}
@@ -180,7 +340,9 @@ func (b *Bot) TranslateEventMessage(ctx context.Context, evt *events.Message) ms
 	if doc := waMsg.GetDocumentMessage(); doc != nil {
 		var buf []byte
 		if b != nil && b.Client != nil {
-			if data, err := b.Client.Download(ctx, doc); err == nil {
+			if data, err := b.Client.Download(ctx, doc); err != nil {
+				log.Printf("[TranslateEventMessage] download DOCUMENT failed (id=%s): %v", evt.Info.ID, err)
+			} else {
 				buf = data
 			}
 		}
@@ -226,6 +388,8 @@ func buildSimpleMedia(category, mimeType string, sizeBytes int64, filename strin
 	}
 	if ext := pickExt(mimeType, filename); ext != "" {
 		m.Extension = proto.String(ext)
+	} else {
+		log.Printf("[buildSimpleMedia] extension kosong: category=%s mime=%q filename=%q", category, mimeType, filename)
 	}
 	return m
 }
@@ -242,12 +406,12 @@ func (b *Bot) IsCanReply() error {
 	}
 
 	if b.IsUserOnline {
-		if !*settings.ReplyWhenOnline {
+		if settings.ReplyWhenOnline == nil || !*settings.ReplyWhenOnline {
 			return fmt.Errorf("Tak boleh reply")
 		}
 	}
 
-	if !*settings.AutoReplyEnabled {
+	if settings.AutoReplyEnabled == nil || !*settings.AutoReplyEnabled {
 		return fmt.Errorf("Tak boleh reply")
 	}
 
@@ -307,28 +471,21 @@ func ResolveJID(jid types.JID, isParent bool) (string, string, error) {
 }
 
 func IsCaptureAllowed(ext string, settings *pg_models.UserSettings) bool {
+	if settings == nil {
+		return false
+	}
 
 	mediaType := helper.GetMediaCategory(ext)
 	switch mediaType {
 	case "IMAGES":
-		if !*settings.CaptureImages {
-			return false
-		}
+		return settings.CaptureImages != nil && *settings.CaptureImages
 	case "VIDEO":
-		if !*settings.CaptureVideo {
-			return false
-		}
+		return settings.CaptureVideo != nil && *settings.CaptureVideo
 	case "AUDIO":
-		if !*settings.CaptureAudio {
-			return false
-		}
+		return settings.CaptureAudio != nil && *settings.CaptureAudio
 	case "DOCUMENT":
-		if !*settings.CaptureDocuments {
-			return false
-		}
+		return settings.CaptureDocuments != nil && *settings.CaptureDocuments
 	default:
 		return false
 	}
-
-	return true
 }

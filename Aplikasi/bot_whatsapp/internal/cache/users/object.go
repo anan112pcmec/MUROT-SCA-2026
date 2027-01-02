@@ -20,6 +20,7 @@ type UserData struct {
 	Mutex              sync.RWMutex
 	Users              *pg_models.Users
 	PhoneNumberChanged chan string
+	PairingCode string 
 	Settings           *pg_models.UserSettings
 	ConstraintPrompt   *pg_models.UserConstraintPrompt
 	ChatEntities       map[string]*pg_models.ChatEntities
@@ -32,6 +33,84 @@ type UserData struct {
 	Websocket          *websocket.Conn
 	SendMessage        chan *pg_models.ScheduledChat
 	CancelBotActive    context.CancelFunc
+}
+
+func (u *UserData) AddPairingCode(code string) int {
+	if u == nil {
+		log.Printf("[UserData.AddPairingCode] error: UserData receiver is nil")
+		return http.StatusBadRequest
+	}
+
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		log.Printf("[UserData.AddPairingCode] error: bad request, pairing code is empty")
+		return http.StatusBadRequest
+	}
+
+	u.Mutex.Lock()
+	defer u.Mutex.Unlock()
+
+	if strings.TrimSpace(u.PairingCode) != "" {
+		var userID uuid.UUID
+		if u.Users != nil {
+			userID = u.Users.ID
+		}
+		log.Printf("[UserData.AddPairingCode] error: conflict, pairing code already exists (user_id=%s)", userID)
+		return http.StatusConflict
+	}
+
+	u.PairingCode = trimmed
+	return http.StatusOK
+}
+
+func (u *UserData) UpdatePairingCode(code string) int {
+	if u == nil {
+		log.Printf("[UserData.UpdatePairingCode] error: UserData receiver is nil")
+		return http.StatusBadRequest
+	}
+
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		log.Printf("[UserData.UpdatePairingCode] error: bad request, pairing code is empty")
+		return http.StatusBadRequest
+	}
+
+	u.Mutex.Lock()
+	defer u.Mutex.Unlock()
+
+	if strings.TrimSpace(u.PairingCode) == "" {
+		var userID uuid.UUID
+		if u.Users != nil {
+			userID = u.Users.ID
+		}
+		log.Printf("[UserData.UpdatePairingCode] error: not found, pairing code does not exist (user_id=%s)", userID)
+		return http.StatusNotFound
+	}
+
+	u.PairingCode = trimmed
+	return http.StatusOK
+}
+
+func (u *UserData) DeletePairingCode() int {
+	if u == nil {
+		log.Printf("[UserData.DeletePairingCode] error: UserData receiver is nil")
+		return http.StatusBadRequest
+	}
+
+	u.Mutex.Lock()
+	defer u.Mutex.Unlock()
+
+	if strings.TrimSpace(u.PairingCode) == "" {
+		var userID uuid.UUID
+		if u.Users != nil {
+			userID = u.Users.ID
+		}
+		log.Printf("[UserData.DeletePairingCode] error: not found, pairing code does not exist (user_id=%s)", userID)
+		return http.StatusNotFound
+	}
+
+	u.PairingCode = ""
+	return http.StatusOK
 }
 
 func NewUserData(

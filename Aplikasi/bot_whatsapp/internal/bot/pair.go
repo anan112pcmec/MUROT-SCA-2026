@@ -21,6 +21,7 @@ import (
 	pg_models "Murot-pa/bot-whatsapp/internal/storage/postgres/models"
 )
 
+
 func (b *Bot) Pair(ctx context.Context, cancel context.CancelFunc, ws *websocket.Conn) (retErr error) {
 	start := time.Now()
 	IsFailed := true
@@ -31,7 +32,11 @@ func (b *Bot) Pair(ctx context.Context, cancel context.CancelFunc, ws *websocket
 
 	log.Printf("[Bot.Pair] START user_id=%s", userID)
 
+	var writeToCacheWS func(eventName string, event any) bool
 	notifyWS := func(eventName string, event any) {
+		if writeToCacheWS != nil && writeToCacheWS(eventName, event) {
+			return
+		}
 		if ws == nil {
 			log.Printf("[Bot.Pair] WS SKIP event=%s: websocket conn nil user_id=%s", eventName, userID)
 			return
@@ -70,6 +75,22 @@ func (b *Bot) Pair(ctx context.Context, cancel context.CancelFunc, ws *websocket
 	if stat != http.StatusOK || u == nil {
 		log.Printf("[Bot.Pair] [1/9] FAIL: gagal ambil cache user_id=%s status=%d u_nil=%v", userID, stat, u == nil)
 		return fmt.Errorf("gagal mendapatkan data pengguna")
+	}
+	writeToCacheWS = func(eventName string, event any) bool {
+		u.Mutex.Lock()
+		targetWS := u.Websocket
+		if targetWS == nil {
+			u.Mutex.Unlock()
+			return false
+		}
+		err := targetWS.WriteJSON(event)
+		u.Mutex.Unlock()
+		if err != nil {
+			log.Printf("[Bot.Pair] WS FAIL event=%s user_id=%s err=%v", eventName, userID, err)
+			return true
+		}
+		log.Printf("[Bot.Pair] WS OK event=%s terkirim user_id=%s", eventName, userID)
+		return true
 	}
 	log.Printf("[Bot.Pair] [1/9] OK: data pengguna ditemukan user_id=%s status=%d", userID, stat)
 
@@ -208,6 +229,18 @@ func (b *Bot) Pair(ctx context.Context, cancel context.CancelFunc, ws *websocket
 		}
 		log.Printf("[Bot.Pair] [6/9] OK: pairing code didapat user_id=%s code=%s", userID, pairingCode) // hapus/masking di prod kalau sensitif
 
+		if addStatus := u.AddPairingCode(pairingCode); addStatus == http.StatusConflict {
+			if updStatus := u.UpdatePairingCode(pairingCode); updStatus != http.StatusOK {
+				log.Printf("[Bot.Pair] [6/9] WARN: gagal update PairingCode ke cache user_id=%s status=%d", userID, updStatus)
+			} else {
+				log.Printf("[Bot.Pair] [6/9] OK: PairingCode diupdate di cache user_id=%s", userID)
+			}
+		} else if addStatus != http.StatusOK {
+			log.Printf("[Bot.Pair] [6/9] WARN: gagal simpan PairingCode ke cache user_id=%s status=%d", userID, addStatus)
+		} else {
+			log.Printf("[Bot.Pair] [6/9] OK: PairingCode disimpan ke cache user_id=%s", userID)
+		}
+
 		notifyWS("CODE", websocket_event.NewPairingEvent(websocket_event.Code, &pairingCode))
 	}
 
@@ -245,6 +278,12 @@ func (b *Bot) Pair(ctx context.Context, cancel context.CancelFunc, ws *websocket
 		return fmt.Errorf("gagal memperbarui state data bot session paired ke database")
 	}
 	log.Printf("[Bot.Pair] [9/9] OK: BotSession PAIRED tersimpan user_id=%s session_id=%s", userID, reqPair.ID)
+
+	if delStatus := u.DeletePairingCode(); delStatus == http.StatusOK {
+		log.Printf("[Bot.Pair] [9/9] OK: PairingCode dihapus dari cache setelah PAIRED user_id=%s", userID)
+	} else if delStatus != http.StatusNotFound {
+		log.Printf("[Bot.Pair] [9/9] WARN: gagal menghapus PairingCode dari cache user_id=%s status=%d", userID, delStatus)
+	}
 
 	notifyWS(websocket_event.EditBotSessions, websocket_event.NewNotificationingRealtimeEvents(websocket_event.EditBotSessions, &reqPair))
 	notifyWS("PAIRED", websocket_event.NewPairingEvent(websocket_event.Paired, nil))
