@@ -7,6 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types/events"
+
 	"Murot-pa/bot-whatsapp/internal/cache"
 	ms_models "Murot-pa/bot-whatsapp/internal/storage/meilisearch/models"
 )
@@ -27,9 +30,33 @@ type QueueTWMMessage struct {
 	LeftedToken int64
 }
 
-func (b *Bot) AppendMessage(ctx context.Context, message *ms_models.Message) {
-	if message == nil {
+func (b *Bot) AppendMessage(ctx context.Context, evt *events.Message) {
+	var (
+		chatJid, senderJid string
+	)
+
+	message := b.TranslateEventMessage(ctx, evt)
+	if message.ChatJID != nil {
+		chatJid = *message.ChatJID
+	}
+
+	if message.SenderJID != nil {
+		senderJid = *message.SenderJID
+	}
+
+	if errc, errs := IsExclusionFromJID(b.UserId.String(), chatJid), IsExclusionFromJID(b.UserId.String(), senderJid); errc != nil || errs != nil {
 		return
+	}
+
+	if protoMsg := evt.Message.GetProtocolMessage(); protoMsg != nil {
+		switch protoMsg.GetType() {
+		case waE2E.ProtocolMessage_MESSAGE_EDIT:
+			editedRn := time.Now().String()
+			message.EditedAt = &editedRn
+		case waE2E.ProtocolMessage_REVOKE:
+			go b.GetDeleteMessage(ctx, &message)
+			return
+		}
 	}
 
 	uid := b.UserId.String()
@@ -42,15 +69,15 @@ func (b *Bot) AppendMessage(ctx context.Context, message *ms_models.Message) {
 
 	if *message.HasMedia {
 		log.Printf("[Bot.AppendMessage] Routing ke AppendTWMMessage user_id=%s has_media=true", userID)
-		b.AppendTWMMessage(ctx, message)
+		b.AppendTWMMessage(ctx, &message)
 		return
 	} else {
 		log.Printf("[Bot.AppendMessage] Routing ke AppendTOMMessage user_id=%s has_media=false", userID)
-		b.AppendTOMMessage(ctx, message)
+		b.AppendTOMMessage(ctx, &message)
 	}
 
 	if b.IsCanReply() == nil {
-		b.AppendRespondChat(ctx, message)
+		b.AppendRespondChat(ctx, &message)
 	} else {
 		log.Printf("[Bot.AppendMessage] SKIP AppendRespondChat: IsCanReply != nil user_id=%s", userID)
 	}
