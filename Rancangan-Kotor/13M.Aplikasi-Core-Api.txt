@@ -178,7 +178,7 @@ BAGIAN 1: POSTGRESQL (15 Tabel x 4 CRUD = 60 ENDPOINT)
 - POST /api/v1/chat-entities
   Objective: Menyimpan record chat_entities baru (kind: CONTACT/GROUP/COMMUNITY, wa_jid, relation, keaktifan, dll.).
   Error: 400 parameter_tidak_valid, 404 user_tidak_ditemukan, 409 wa_jid_sudah_ada, 502 bot_gagal_sinkron
-- GET /api/v1/chat-entities?id={int}&user_id={int}&wa_jid={string}&kind={chat_kind}&display_name={string}&relation={relation_label}&classified_at={timestamp}&nomor={string}&awasi={*bool}&classified_by={entity}&created_at={timestamp}&updated_at={timestamp}/limit
+- GET /api/v1/chat-entities?id={int}&user_id={int}&wa_jid={string}&kind={chat_kind}&display_name={string}&relation={relation_label}&classified_at={timestamp}&nomor={string}&awasi={*bool}&classified_by={entity}&created_at={timestamp}&updated_at={timestamp}&wa_lid={string}/limit
   (untuk front end wajib ada user id)
   Objective: Membaca daftar atau detail chat_entities (termasuk urutan keaktifan, filter jenis/relasi, dan field shaping sesuai requester).
   Error: 400 parameter_tidak_valid, 404 data_tidak_ditemukan

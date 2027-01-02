@@ -1206,6 +1206,7 @@ export namespace PgModels {
     awasi: boolean | null;
     created_at: Date | string | null;
     updated_at: Date | string | null;
+    wa_lid: string | null;
   };
 
   export class ChatEntities {
@@ -1221,6 +1222,7 @@ export namespace PgModels {
     awasi = $state<boolean | null>(null);
     created_at = $state<Date | string | null>(null);
     updated_at = $state<Date | string | null>(null);
+    wa_lid = $state<string | null>(null);
 
     constructor(init?: Partial<ChatEntitiesData> | null) {
       this.Assign(init);
@@ -1239,6 +1241,7 @@ export namespace PgModels {
       awasi: init?.awasi === undefined ? null : init.awasi,
       created_at: init?.created_at === undefined ? null : init.created_at,
       updated_at: init?.updated_at === undefined ? null : init.updated_at,
+      wa_lid: init?.wa_lid === undefined ? null : init.wa_lid,
     });
 
     public Assign(init?: Partial<ChatEntitiesData> | null): void {

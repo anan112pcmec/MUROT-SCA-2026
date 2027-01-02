@@ -922,6 +922,9 @@ func (e *ChatEntities) Update(ctx context.Context, db *gorm.DB) int {
 	if e.Awasi != nil {
 		updates["awasi"] = *e.Awasi
 	}
+	if e.WaLid != nil {
+		updates["wa_lid"] = *e.WaLid
+	}
 
 	if len(updates) == 0 {
 		return http.StatusBadRequest

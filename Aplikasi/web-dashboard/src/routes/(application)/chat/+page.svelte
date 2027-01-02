@@ -5,10 +5,62 @@
   import { MediaChat, MessagesChat, UsersDataState } from '#lib/state/global.svelte.ts';
   import { ModelsEnums } from '#lib/models/enums.ts';
 
+  type BubbleStyle = {
+    background: string;
+    border: string;
+    color: string;
+    metadataColor: string;
+  };
+
+  type ChatMessage = (typeof messages)[number];
+  type ChatEntity = (typeof entities)[number];
+  type ChatMedia = NonNullable<typeof MediaChat.medias>[string] | null;
+
+  type PreparedMessage = {
+    message: ChatMessage;
+    media: ChatMedia;
+    hasText: boolean;
+    hasMedia: boolean;
+    ts: number;
+    seen: boolean;
+  };
+
+  type EnrichedMessage = PreparedMessage & {
+    isFromMe: boolean;
+    msgWeight: number;
+    colorScore: number;
+    bubbleStyle: BubbleStyle;
+  };
+
+  const AVATAR_PALETTE = ['#008069', '#1f7aec', '#8b5cf6', '#d97706', '#db2777', '#0f766e'];
+
+  const DEFAULT_BUBBLE_STYLE: BubbleStyle = {
+    background: '#ffffff',
+    border: '#dde3df',
+    color: '#111b21',
+    metadataColor: '#667781',
+  };
+
+  const URGENT_BUBBLE_STYLE: BubbleStyle = {
+    background: '#fee2e2',
+    border: '#b91c1c',
+    color: '#2f3732',
+    metadataColor: '#7f1d1d',
+  };
+
+  const CHAT_TYPE_LABELS: Record<string, string> = {
+    [ModelsEnums.ChatCurhat]: 'Curhat',
+    [ModelsEnums.ChatBiasa]: 'Obrolan biasa',
+    [ModelsEnums.ChatPekerjaan]: 'Pekerjaan',
+    [ModelsEnums.ChatProductive]: 'Produktif',
+    [ModelsEnums.ChatTransaksional]: 'Transaksional',
+    [ModelsEnums.ChatAncaman]: 'Ancaman',
+    [ModelsEnums.ChatSpam]: 'Spam',
+  };
+
   let { data }: PageProps = $props();
   const pageState = new ChatPageState();
   let statusMessage = $state('');
-  let messageLoadStatus = $state('');
   let editingScheduledId = $state<string | null>(null);
   let chatContainerEl = $state<HTMLDivElement | null>(null);
 
@@ -16,9 +68,105 @@
   const markedSeenIds = new Set<string>();
   let seenObserver: IntersectionObserver | null = null;
 
-  const entities = $derived(Object.values(UsersDataState.ce ?? {}));
-  const scheduledChats = $derived(Object.values(UsersDataState.sc ?? {}));
-  const messages = $derived(Object.values(MessagesChat.messages ?? {}));
+  // Read-only consumption dari global state
+  const entities = $derived(Object.values(UsersDataState.ce ?? {}).filter(Boolean));
+  const scheduledChats = $derived(Object.values(UsersDataState.sc ?? {}).filter(Boolean));
+  const messages = $derived(Object.values(MessagesChat.messages ?? {}).filter(Boolean));
+
+  const scoreLegendMap = $derived(
+    new Map<number, BubbleStyle>(
+      pageState.blueprint.scoreLegend.map((item) => [
+        item.score,
+        {
+          background: item.bg,
+          border: item.border,
+          color: item.color,
+          metadataColor: item.color === '#fff' ? '#f0fdf4' : '#14532d',
+        },
+      ]),
+    ),
+  );
+
+  const relationWeightMap = $derived.by(() => {
+    const map = new Map<string, number | null>();
+    for (const item of Object.values(UsersDataState.uprt ?? {})) {
+      const key = cleanValue(item?.relation_type);
+      if (key && !map.has(key)) {
+        map.set(key, normalizeWeight(item.weight));
+      }
+    }
+    return map;
+  });
+
+  const chatTypeWeightMap = $derived.by(() => {
+    const map = new Map<string, number | null>();
+    for (const item of Object.values(UsersDataState.upct ?? {})) {
+      const key = cleanValue(item?.chat_type);
+      if (key && !map.has(key)) {
+        map.set(key, normalizeWeight(item.weight));
+      }
+    }
+    return map;
+  });
+
+  // Hanya membersihkan spasi/nilai non-string; format JID & LID tidak diubah
+  function cleanValue(value: unknown): string {
+    if (typeof value === 'string') return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    return '';
+  }
+
+  function pushToMap<T>(map: Map<string, T[]>, key: string, item: T) {
+    const list = map.get(key);
+    if (list) list.push(item);
+    else map.set(key, [item]);
+  }
+
+  function dedupeMessages(lists: PreparedMessage[][]): PreparedMessage[] {
+    const result: PreparedMessage[] = [];
+    const seenRefs = new Set<PreparedMessage>();
+    const seenIds = new Set<string>();
+
+    for (const list of lists) {
+      for (const item of list) {
+        if (seenRefs.has(item)) continue;
+        const msgId = cleanValue(item.message.id);
+        if (msgId) {
+          if (seenIds.has(msgId)) continue;
+          seenIds.add(msgId);
+        }
+        seenRefs.add(item);
+        result.push(item);
+      }
+    }
+
+    return result;
+  }
+
+  function entityRoomKey(entity: ChatEntity, index: number): string {
+    return (
+      cleanValue(entity.id) ||
+      cleanValue(entity.wa_jid) ||
+      cleanValue(entity.wa_lid) ||
+      `entity-${index}`
+    );
+  }
+
+  function entityDisplayName(entity: ChatEntity, fallback = 'Tanpa nama'): string {
+    return (
+      cleanValue(entity.display_name) ||
+      cleanValue(entity.nomor) ||
+      cleanValue(entity.wa_jid) ||
+      cleanValue(entity.wa_lid) ||
+      fallback
+    );
+  }
+
+  function normalizeWeight(weight: unknown): number | null {
+    return typeof weight === 'number' && Number.isFinite(weight) && weight > 0
+      ? Math.min(10, Math.max(1, Math.round(weight)))
+      : null;
+  }
 
   function categoryOf(kind: string | null) {
     if (kind === ModelsEnums.KindGroup) return 'Grup';
@@ -26,31 +174,36 @@
     return 'Personal';
   }
 
-  function isSeen(message: (typeof messages)[number]) {
+  function isGroupEntity(entity: ChatEntity) {
+    return entity.kind === ModelsEnums.KindGroup || entity.kind === ModelsEnums.KindCommunity;
+  }
+
+  function isSeen(message: ChatMessage) {
     return message.seen === true;
   }
 
-  function hasMessageContent(message: (typeof messages)[number]) {
-    const hasText = Boolean(message.text?.trim());
-    const media = message.id ? (MediaChat.medias?.[message.id] ?? null) : null;
-    const hasMedia = Boolean(message.has_media || media?.media_url || message.media?.length);
-    return hasText || hasMedia;
-  }
+  function resolveIsFromMe(message: ChatMessage, entity: ChatEntity): boolean {
+    if (typeof message.is_from_me === 'boolean') return message.is_from_me;
 
-  function messagesFor(entity: (typeof entities)[number]) {
-    return messages
-      .filter(
-        (message) =>
-          ((entity.id !== null && message.chat_entities_id === entity.id) ||
-            (entity.wa_jid !== null && message.chat_jid === entity.wa_jid)) &&
-          hasMessageContent(message),
-      )
-      .sort((a, b) => timestamp(a.created_at) - timestamp(b.created_at));
-  }
+    const entityId = cleanValue(message.chat_entities_id);
+    const chatJid = cleanValue(message.chat_jid);
+    const senderJid = cleanValue(message.sender_jid);
 
-  // Jumlah notifikasi chat: hanya menghitung pesan yang BELUM seen
-  function entityUnseenCount(entity: (typeof entities)[number]) {
-    return messagesFor(entity).filter((message) => !isSeen(message)).length;
+    // Fallback pola chat personal jika chat_entities_id kosong & chat_jid bisa berisi JID/LID
+    if (!isGroupEntity(entity) && !entityId && chatJid && senderJid) {
+      const entityJid = cleanValue(entity.wa_jid);
+      const entityLid = cleanValue(entity.wa_lid);
+      if (
+        senderJid === chatJid ||
+        (entityJid && senderJid === entityJid) ||
+        (entityLid && senderJid === entityLid)
+      ) {
+        return false;
+      }
+      return true;
+    }
+
+    return false;
   }
 
   function timestamp(value: Date | string | null) {
@@ -59,129 +212,24 @@
     return Number.isNaN(date.getTime()) ? 0 : date.getTime();
   }
 
-  function latestMessage(entity: (typeof entities)[number]) {
-    return messagesFor(entity).at(-1);
+  function priorityStyle(priority: number, urgency: string | null): BubbleStyle {
+    if (urgency === ModelsEnums.Urgent) return URGENT_BUBBLE_STYLE;
+    return scoreLegendMap.get(priority) ?? DEFAULT_BUBBLE_STYLE;
   }
 
-  function relationPreferenceWeight(relation: string | null) {
-    if (!relation) return null;
-    const preference = Object.values(UsersDataState.uprt ?? {}).find(
-      (item) => item.relation_type === relation,
-    );
-    return typeof preference?.weight === 'number' &&
-      Number.isFinite(preference.weight) &&
-      preference.weight > 0
-      ? Math.min(10, Math.max(1, Math.round(preference.weight)))
-      : null;
-  }
-
-  function chatTypePreferenceWeight(chatType: string | null) {
-    if (!chatType) return null;
-    const preference = Object.values(UsersDataState.upct ?? {}).find(
-      (item) => item.chat_type === chatType,
-    );
-    return typeof preference?.weight === 'number' &&
-      Number.isFinite(preference.weight) &&
-      preference.weight > 0
-      ? Math.min(10, Math.max(1, Math.round(preference.weight)))
-      : null;
-  }
-
-  function messageWeights(message: (typeof messages)[number], entity: (typeof entities)[number]) {
-    const relation = message.is_from_me ? entity.relation : (message.relation ?? entity.relation);
-    const relationWeight = relationPreferenceWeight(relation) ?? 0;
-    const chatTypeWeight = chatTypePreferenceWeight(message.chat_type) ?? 0;
-    return { relationWeight, chatTypeWeight, totalWeight: relationWeight + chatTypeWeight };
-  }
-
-  // Khusus warna highlighter bubble (1–10), tidak berubah walau sudah seen
-  function messageColorScore(
-    message: (typeof messages)[number],
-    entity: (typeof entities)[number],
-  ) {
-    const { totalWeight } = messageWeights(message, entity);
-    return totalWeight > 0 ? Math.min(10, Math.max(1, Math.round(totalWeight / 2))) : 0;
-  }
-
-  // Bobot pesan yang BELUM dilihat (prioritas utama)
-  function entityUnseenWeight(entity: (typeof entities)[number]) {
-    return messagesFor(entity)
-      .filter((message) => !isSeen(message))
-      .reduce((sum, message) => sum + messageWeights(message, entity).totalWeight, 0);
-  }
-
-  // Bobot pesan yang SUDAH dilihat (lebih lemah, dipakai setelah unseen habis)
-  function entitySeenWeight(entity: (typeof entities)[number]) {
-    const list = messagesFor(entity);
-    if (list.length === 0) {
-      return relationPreferenceWeight(entity.relation) ?? 0;
-    }
-    return list
-      .filter((message) => isSeen(message))
-      .reduce((sum, message) => sum + messageWeights(message, entity).totalWeight, 0);
-  }
-
-  // Urgent yang masih BELUM dilihat (penentu priority naik ke atas)
-  function entityUnseenUrgentCount(entity: (typeof entities)[number]) {
-    return messagesFor(entity).filter(
-      (message) => message.urgency === ModelsEnums.Urgent && !isSeen(message),
-    ).length;
-  }
-
-  // Total urgent (termasuk yang sudah seen) — hanya untuk mempertahankan highlighter
-  function entityHasAnyUrgent(entity: (typeof entities)[number]) {
-    return messagesFor(entity).some((message) => message.urgency === ModelsEnums.Urgent);
-  }
-
-  function entityColorScore(entity: (typeof entities)[number]) {
-    const list = messagesFor(entity);
-    if (list.length === 0) {
-      return relationPreferenceWeight(entity.relation) ?? 0;
-    }
-    return Math.max(...list.map((message) => messageColorScore(message, entity)));
-  }
-
-  function priorityLabel(message: (typeof messages)[number], msgWeight: number) {
+  function priorityLabel(message: ChatMessage, msgWeight: number) {
     if (message.urgency === ModelsEnums.Urgent) return `URGENT · +${msgWeight}`;
     if (message.urgency === ModelsEnums.Penting) return `PENTING · +${msgWeight}`;
     return `+${msgWeight}`;
   }
 
-  // Highlighter tetap sama untuk URGENT walau sudah seen
-  function priorityStyle(priority: number, urgency: string | null) {
-    if (urgency === ModelsEnums.Urgent) {
-      return {
-        background: '#fee2e2',
-        border: '#b91c1c',
-        color: '#2f3732',
-        metadataColor: '#7f1d1d',
-      };
-    }
-
-    const swatch = pageState.blueprint.scoreLegend.find((item) => item.score === priority);
-    return swatch
-      ? {
-          background: swatch.bg,
-          border: swatch.border,
-          color: swatch.color,
-          metadataColor: swatch.color === '#fff' ? '#f0fdf4' : '#14532d',
-        }
-      : {
-          background: '#ffffff',
-          border: '#dde3df',
-          color: '#111b21',
-          metadataColor: '#667781',
-        };
-  }
-
   function avatarBg(name: string | null) {
-    const palette = ['#008069', '#1f7aec', '#8b5cf6', '#d97706', '#db2777', '#0f766e'];
     const text = name ?? '';
     let hash = 0;
     for (let i = 0; i < text.length; i += 1) {
       hash = (hash * 31 + text.charCodeAt(i)) | 0;
     }
-    return palette[Math.abs(hash) % palette.length];
+    return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
   }
 
   function initials(name: string | null) {
@@ -193,33 +241,13 @@
     );
   }
 
-  function senderLabel(message: (typeof messages)[number]) {
-    return message.sender_name?.trim() || (message.is_from_me ? 'Saya' : 'Pengirim');
-  }
-
-  function isGroupEntity(entity: (typeof entities)[number]) {
-    return entity.kind === ModelsEnums.KindGroup || entity.kind === ModelsEnums.KindCommunity;
+  function senderLabel(message: ChatMessage, isFromMe: boolean) {
+    return cleanValue(message.sender_name) || (isFromMe ? 'Saya' : 'Pengirim');
   }
 
   function chatTypeLabel(chatType: string | null) {
-    switch (chatType) {
-      case ModelsEnums.ChatCurhat:
-        return 'Curhat';
-      case ModelsEnums.ChatBiasa:
-        return 'Obrolan biasa';
-      case ModelsEnums.ChatPekerjaan:
-        return 'Pekerjaan';
-      case ModelsEnums.ChatProductive:
-        return 'Produktif';
-      case ModelsEnums.ChatTransaksional:
-        return 'Transaksional';
-      case ModelsEnums.ChatAncaman:
-        return 'Ancaman';
-      case ModelsEnums.ChatSpam:
-        return 'Spam';
-      default:
-        return 'Jenis tidak diketahui';
-    }
+    const key = cleanValue(chatType);
+    return (key && CHAT_TYPE_LABELS[key]) || 'Jenis tidak diketahui';
   }
 
   function dayKey(value: Date | string | null) {
@@ -244,14 +272,256 @@
     return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
   }
 
-  function latestPreview(entity: (typeof entities)[number]) {
-    const latest = latestMessage(entity);
-    if (!latest) return 'Belum ada pesan tersimpan';
-    if (latest.text?.trim()) return latest.text.trim();
-    return 'Media';
+  function dateLabel(value: Date | string | null) {
+    if (!value) return 'Waktu tidak tersedia';
+    const date = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(date.getTime()) ? 'Waktu tidak tersedia' : date.toLocaleString('id-ID');
   }
 
-  // Pessimistic update via MessageDataState.Update (state & sessionStorage berubah hanya jika status === 200)
+  function clockLabel(value: Date | string | null) {
+    if (!value) return '';
+    const date = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(date.getTime())
+      ? ''
+      : date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
+  }
+
+  function datetimeLocal(value: Date | string | null) {
+    if (!value) return '';
+    const date = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(date.getTime())
+      ? ''
+      : new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+
+  function matchesRoomTarget(
+    summary: { roomKey: string; entity: ChatEntity },
+    rawTarget: string | null | undefined,
+  ): boolean {
+    const target = cleanValue(rawTarget);
+    if (!target) return false;
+    return (
+      summary.roomKey === target ||
+      cleanValue(summary.entity.id) === target ||
+      cleanValue(summary.entity.wa_jid) === target ||
+      cleanValue(summary.entity.wa_lid) === target
+    );
+  }
+
+  // Indexing pesan per entity dalam satu pass (tanpa mutasi global state)
+  const entitySummaries = $derived.by(() => {
+    const validEntityIds = new Set<string>();
+    for (const entity of entities) {
+      const id = cleanValue(entity.id);
+      if (id) validEntityIds.add(id);
+    }
+
+    const byEntityId = new Map<string, PreparedMessage[]>();
+    // Di backend, chat_jid dapat berisi wa_jid maupun wa_lid (umumnya pada chat personal)
+    const byChatJid = new Map<string, PreparedMessage[]>();
+
+    for (const message of messages) {
+      const msgId = cleanValue(message.id);
+      const media = msgId ? (MediaChat.medias?.[msgId] ?? null) : null;
+      const hasText = Boolean(cleanValue(message.text));
+      const hasMedia = Boolean(message.has_media || media?.media_url || message.media?.length);
+      if (!hasText && !hasMedia) continue;
+
+      const prepared: PreparedMessage = {
+        message,
+        media,
+        hasText,
+        hasMedia,
+        ts: timestamp(message.created_at),
+        seen: isSeen(message),
+      };
+
+      const entityId = cleanValue(message.chat_entities_id);
+      const chatJid = cleanValue(message.chat_jid);
+
+      // Utamakan chat_entities_id jika valid di UsersDataState.ce;
+      // jika kosong atau dangling, fallback ke chat_jid (yang bisa berisi JID maupun LID)
+      if (entityId && validEntityIds.has(entityId)) {
+        pushToMap(byEntityId, entityId, prepared);
+      } else if (chatJid) {
+        pushToMap(byChatJid, chatJid, prepared);
+      }
+    }
+
+    return entities.map((entity, index) => {
+      const entityId = cleanValue(entity.id);
+      const entityJid = cleanValue(entity.wa_jid);
+      const entityLid = cleanValue(entity.wa_lid);
+      const entityRelation = cleanValue(entity.relation);
+
+      const lists: PreparedMessage[][] = [];
+      if (entityId) {
+        const listById = byEntityId.get(entityId);
+        if (listById) lists.push(listById);
+      }
+      if (entityJid) {
+        const listByJid = byChatJid.get(entityJid);
+        if (listByJid) lists.push(listByJid);
+      }
+      if (entityLid && entityLid !== entityJid) {
+        const listByLid = byChatJid.get(entityLid);
+        if (listByLid) lists.push(listByLid);
+      }
+
+      const rawList = dedupeMessages(lists);
+
+      const entityMessages: EnrichedMessage[] = rawList
+        .sort((a, b) => a.ts - b.ts)
+        .map((item) => {
+          const isFromMe = resolveIsFromMe(item.message, entity);
+          const msgRelation = cleanValue(item.message.relation);
+          const relation = isFromMe ? entityRelation : msgRelation || entityRelation;
+          const chatType = cleanValue(item.message.chat_type);
+          const relationWeight = (relation ? relationWeightMap.get(relation) : null) ?? 0;
+          const chatTypeWeight = (chatType ? chatTypeWeightMap.get(chatType) : null) ?? 0;
+          const msgWeight = relationWeight + chatTypeWeight;
+          const colorScore =
+            msgWeight > 0 ? Math.min(10, Math.max(1, Math.round(msgWeight / 2))) : 0;
+
+          return {
+            ...item,
+            isFromMe,
+            msgWeight,
+            colorScore,
+            bubbleStyle: priorityStyle(colorScore, item.message.urgency),
+          };
+        });
+
+      const latest = entityMessages.at(-1) ?? null;
+      const fallbackRelationWeight =
+        (entityRelation ? relationWeightMap.get(entityRelation) : null) ?? 0;
+
+      let unseenCount = 0;
+      let unseenWeight = 0;
+      let seenWeight = 0;
+      let unseenUrgentCount = 0;
+      let hasAnyUrgent = false;
+      let maxColorScore = 0;
+
+      for (const item of entityMessages) {
+        const isUrgent = item.message.urgency === ModelsEnums.Urgent;
+        if (isUrgent) hasAnyUrgent = true;
+        if (item.colorScore > maxColorScore) maxColorScore = item.colorScore;
+
+        if (item.seen) {
+          seenWeight += item.msgWeight;
+        } else {
+          unseenCount += 1;
+          unseenWeight += item.msgWeight;
+          if (isUrgent) unseenUrgentCount += 1;
+        }
+      }
+
+      const colorScore = entityMessages.length === 0 ? fallbackRelationWeight : maxColorScore;
+      const finalSeenWeight = entityMessages.length === 0 ? fallbackRelationWeight : seenWeight;
+      const roomKey = entityRoomKey(entity, index);
+      const name = entityDisplayName(entity);
+      const searchText = [
+        entity.display_name,
+        entity.nomor,
+        entity.wa_jid,
+        entity.wa_lid,
+        latest?.message.text,
+        entityRelation,
+      ]
+        .map(cleanValue)
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+      return {
+        roomKey,
+        entity,
+        name,
+        relation: entityRelation,
+        searchText,
+        category: categoryOf(entity.kind),
+        isGroup: isGroupEntity(entity),
+        messages: entityMessages,
+        latest,
+        latestTs: latest?.ts ?? 0,
+        preview: !latest ? 'Belum ada pesan tersimpan' : latest.message.text?.trim() || 'Media',
+        unseenCount,
+        unseenWeight,
+        seenWeight: finalSeenWeight,
+        unseenUrgentCount,
+        hasUnseenUrgent: unseenUrgentCount > 0,
+        hasAnyUrgent,
+        colorScore,
+        accent: priorityStyle(colorScore, hasAnyUrgent ? ModelsEnums.Urgent : null),
+        weightBadge: priorityStyle(colorScore, null),
+        avatarColor: avatarBg(name),
+        avatarInitials: initials(name),
+      };
+    });
+  });
+
+  const visibleSummaries = $derived.by(() => {
+    const query = pageState.view.searchQuery.trim().toLowerCase();
+    return entitySummaries
+      .filter(
+        (summary) =>
+          pageState.view.activeTab === 'Semua' || summary.category === pageState.view.activeTab,
+      )
+      .filter((summary) => {
+        const textMatches = !query || summary.searchText.includes(query);
+        const relationMatches =
+          pageState.view.relationFilter === 'SEMUA' ||
+          summary.relation === pageState.view.relationFilter;
+        const typeMatches =
+          pageState.view.chatTypeFilter === 'SEMUA' ||
+          cleanValue(summary.latest?.message.chat_type) === pageState.view.chatTypeFilter;
+        const urgencyMatches =
+          pageState.view.urgencyFilter !== ModelsEnums.Urgent || summary.hasAnyUrgent;
+        return textMatches && relationMatches && typeMatches && urgencyMatches;
+      })
+      .sort((a, b) => {
+        // 1. Urgent yang belum dilihat selalu di paling atas
+        const urgentDiff = Number(b.hasUnseenUrgent) - Number(a.hasUnseenUrgent);
+        if (urgentDiff !== 0) return urgentDiff;
+
+        // 2. Total bobot pesan yang BELUM dilihat (lebih kuat)
+        const unseenDiff = b.unseenWeight - a.unseenWeight;
+        if (unseenDiff !== 0) return unseenDiff;
+
+        // 3. Total bobot pesan yang SUDAH dilihat (lebih lemah)
+        const seenDiff = b.seenWeight - a.seenWeight;
+        if (seenDiff !== 0) return seenDiff;
+
+        // 4. Waktu pesan terbaru
+        return b.latestTs - a.latestTs;
+      });
+  });
+
+  const selectedSummary = $derived(
+    visibleSummaries.find((summary) => matchesRoomTarget(summary, pageState.view.selectedRoomId)) ??
+      visibleSummaries[0] ??
+      null,
+  );
+
+  const selectedMessages = $derived.by(() => {
+    if (!selectedSummary) return [];
+    let lastDay = '';
+    return selectedSummary.messages.map((item, index) => {
+      const currentDay = dayKey(item.message.created_at);
+      const showDayDivider = Boolean(currentDay) && currentDay !== lastDay;
+      if (currentDay) lastDay = currentDay;
+      return {
+        ...item,
+        key: cleanValue(item.message.id) || `${item.ts}-${index}`,
+        showDayDivider,
+        dayText: showDayDivider ? dayLabel(item.message.created_at) : '',
+      };
+    });
+  });
+
+  // Satu-satunya operasi tulis ke DB untuk pesan: update status seen lewat MessagesChat.Update
+  // Tanpa mutasi langsung ke MessagesChat.messages dari halaman ini
   async function markSeen(messageId: string) {
     if (!messageId || markedSeenIds.has(messageId)) return;
     const message = MessagesChat.messages?.[messageId];
@@ -260,8 +530,8 @@
     markedSeenIds.add(messageId);
 
     try {
-      const status = await MessagesChat.Update({ id: messageId, seen: true });
-      if (status !== 200) {
+      const status: unknown = await MessagesChat.Update({ ...message, id: messageId, seen: true });
+      if (typeof status === 'number' && (status < 200 || status >= 300)) {
         markedSeenIds.delete(messageId);
       }
     } catch {
@@ -273,109 +543,31 @@
     let currentId = params.id;
     let currentSeen = params.seen;
 
-    const attach = () => {
-      if (seenObserver && currentId && !currentSeen) {
+    const sync = () => {
+      if (currentId && !currentSeen && !markedSeenIds.has(currentId)) {
         node.dataset.msgId = currentId;
-        seenObserver.observe(node);
+        seenObserver?.observe(node);
+      } else {
+        seenObserver?.unobserve(node);
+        delete node.dataset.msgId;
       }
     };
 
-    const detach = () => {
-      if (seenObserver) {
-        seenObserver.unobserve(node);
-      }
-    };
-
-    attach();
+    sync();
 
     return {
       update(next: { id: string | null; seen: boolean }) {
-        detach();
+        seenObserver?.unobserve(node);
         currentId = next.id;
         currentSeen = next.seen;
-        attach();
+        sync();
       },
       destroy() {
-        detach();
+        seenObserver?.unobserve(node);
+        delete node.dataset.msgId;
       },
     };
   }
-
-  const visibleEntities = $derived.by(() => {
-    const query = pageState.view.searchQuery.trim().toLowerCase();
-    return entities
-      .filter(
-        (entity) =>
-          pageState.view.activeTab === 'Semua' ||
-          categoryOf(entity.kind) === pageState.view.activeTab,
-      )
-      .filter((entity) => {
-        const name = entity.display_name ?? entity.nomor ?? entity.wa_jid ?? '';
-        const latest = latestMessage(entity);
-        const textMatches =
-          !query ||
-          `${name} ${latest?.text ?? ''} ${entity.relation ?? ''}`.toLowerCase().includes(query);
-        const relationMatches =
-          pageState.view.relationFilter === 'SEMUA' ||
-          entity.relation === pageState.view.relationFilter;
-        const typeMatches =
-          pageState.view.chatTypeFilter === 'SEMUA' ||
-          latest?.chat_type === pageState.view.chatTypeFilter;
-        const urgencyMatches =
-          pageState.view.urgencyFilter !== ModelsEnums.Urgent || entityHasAnyUrgent(entity);
-        return textMatches && relationMatches && typeMatches && urgencyMatches;
-      })
-      .sort((a, b) => {
-        // 1. Urgent yang belum dilihat selalu di paling atas
-        const urgentDiff =
-          Number(entityUnseenUrgentCount(b) > 0) - Number(entityUnseenUrgentCount(a) > 0);
-        if (urgentDiff !== 0) return urgentDiff;
-
-        // 2. Total bobot pesan yang BELUM dilihat (lebih kuat)
-        const unseenDiff = entityUnseenWeight(b) - entityUnseenWeight(a);
-        if (unseenDiff !== 0) return unseenDiff;
-
-        // 3. Total bobot pesan yang SUDAH dilihat (lebih lemah)
-        const seenDiff = entitySeenWeight(b) - entitySeenWeight(a);
-        if (seenDiff !== 0) return seenDiff;
-
-        // 4. Waktu pesan terbaru
-        return (
-          timestamp(latestMessage(b)?.created_at ?? null) -
-          timestamp(latestMessage(a)?.created_at ?? null)
-        );
-      });
-  });
-
-  const selectedEntity = $derived(
-    visibleEntities.find((entity) => entity.id === pageState.view.selectedRoomId) ??
-      visibleEntities[0] ??
-      null,
-  );
-
-  const selectedMessages = $derived.by(() => {
-    if (!selectedEntity) return [];
-    let lastDay = '';
-    return messagesFor(selectedEntity).map((message) => {
-      const { totalWeight: msgWeight } = messageWeights(message, selectedEntity);
-      const colorScore = messageColorScore(message, selectedEntity);
-      const currentDay = dayKey(message.created_at);
-      const showDayDivider = Boolean(currentDay) && currentDay !== lastDay;
-      if (currentDay) lastDay = currentDay;
-      const media = message.id ? (MediaChat.medias?.[message.id] ?? null) : null;
-      return {
-        message,
-        msgWeight,
-        seen: isSeen(message),
-        bubbleStyle: priorityStyle(colorScore, message.urgency),
-        media,
-        hasText: Boolean(message.text?.trim()),
-        hasMedia: Boolean(message.has_media || media?.media_url || message.media?.length),
-        showDayDivider,
-        dayText: showDayDivider ? dayLabel(message.created_at) : '',
-      };
-    });
-  });
 
   // Pasang IntersectionObserver khusus di dalam canvas chat yang aktif
   $effect(() => {
@@ -401,10 +593,10 @@
 
     seenObserver = observer;
 
+    // Setiap node [data-msg-id] sudah dijamin belum seen & belum ditandai oleh observeVisibleMessage
     for (const node of root.querySelectorAll<HTMLElement>('[data-msg-id]')) {
       const msgId = node.dataset.msgId;
-      const message = msgId ? MessagesChat.messages?.[msgId] : undefined;
-      if (msgId && message && !isSeen(message)) {
+      if (msgId && !markedSeenIds.has(msgId)) {
         observer.observe(node);
       }
     }
@@ -417,72 +609,32 @@
     };
   });
 
+  // Prioritas pencocokan query room: id -> wa_jid -> wa_lid
   $effect(() => {
-    const roomParam = page.url.searchParams.get('room');
+    const roomParam = cleanValue(page.url.searchParams.get('room'));
     if (!roomParam) return;
-    const room = entities.find((entity) => entity.id === roomParam || entity.wa_jid === roomParam);
-    if (room?.id) pageState.applyRoomFromQuery(room.id);
+    const room =
+      entities.find((entity) => cleanValue(entity.id) === roomParam) ??
+      entities.find((entity) => cleanValue(entity.wa_jid) === roomParam) ??
+      entities.find((entity) => cleanValue(entity.wa_lid) === roomParam);
+    const roomId = room
+      ? cleanValue(room.id) || cleanValue(room.wa_jid) || cleanValue(room.wa_lid)
+      : '';
+    if (roomId) pageState.applyRoomFromQuery(roomId);
   });
-
-  $effect(() => {
-    const entity = selectedEntity;
-    const userId = UsersDataState.u?.id;
-    if (!entity?.wa_jid || !userId) {
-      messageLoadStatus = '';
-      return;
-    }
-
-    let active = true;
-    messageLoadStatus = 'Memuat pesan...';
-    void MessagesChat.GetByChatJid(entity.wa_jid, userId)
-      .then((status) => {
-        if (!active) return;
-        messageLoadStatus = status === 200 ? '' : `Gagal memuat pesan chat (${status}).`;
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        messageLoadStatus = `Gagal memuat pesan chat: ${
-          error instanceof Error ? error.message : 'Kesalahan tidak diketahui'
-        }`;
-      });
-
-    return () => {
-      active = false;
-    };
-  });
-
-  function dateLabel(value: Date | string | null) {
-    if (!value) return 'Waktu tidak tersedia';
-    const date = value instanceof Date ? value : new Date(value);
-    return Number.isNaN(date.getTime()) ? 'Waktu tidak tersedia' : date.toLocaleString('id-ID');
-  }
-
-  function clockLabel(value: Date | string | null) {
-    if (!value) return '';
-    const date = value instanceof Date ? value : new Date(value);
-    return Number.isNaN(date.getTime())
-      ? ''
-      : date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
-  }
-
-  function datetimeLocal(value: Date | string | null) {
-    if (!value) return '';
-    const date = value instanceof Date ? value : new Date(value);
-    return Number.isNaN(date.getTime())
-      ? ''
-      : new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  }
 
   async function submitScheduled() {
     const form = pageState.view.scheduledForm;
     const targetName = form.target.trim().toLowerCase();
-    const target = entities.find((entity) =>
-      [entity.display_name, entity.nomor, entity.wa_jid].some(
-        (value) => value?.toLowerCase() === targetName,
-      ),
-    );
+    const target =
+      entities.find((entity) =>
+        [entity.display_name, entity.nomor, entity.wa_jid, entity.wa_lid].some(
+          (value) => cleanValue(value).toLowerCase() === targetName,
+        ),
+      ) ?? null;
+    const targetJid = target ? cleanValue(target.wa_jid) || cleanValue(target.wa_lid) : '';
     const scheduledAt = new Date(form.scheduleLabel);
-    if (!target?.wa_jid || !target.kind || !target.id) {
+    if (!target || !targetJid || !cleanValue(target.kind) || !cleanValue(target.id)) {
       statusMessage = 'Pilih tujuan yang sudah terdaftar di Relasi.';
       return;
     }
@@ -492,7 +644,7 @@
     }
     const payload = {
       user_id: UsersDataState.u?.id,
-      target_jid: target.wa_jid,
+      target_jid: targetJid,
       target_kind: target.kind,
       message_text: form.message.trim(),
       scheduled_at: scheduledAt.toISOString(),
@@ -515,7 +667,7 @@
   function editScheduled(item: (typeof scheduledChats)[number]) {
     editingScheduledId = item.id;
     pageState.view.scheduledForm.target =
-      item.display_name ?? item.nomor?.toString() ?? item.target_jid ?? '';
+      cleanValue(item.display_name) || cleanValue(item.nomor) || cleanValue(item.target_jid);
     pageState.view.scheduledForm.scheduleLabel = datetimeLocal(item.scheduled_at);
     pageState.view.scheduledForm.message = item.message_text ?? '';
   }
@@ -612,7 +764,7 @@
             bind:value={pageState.view.relationFilter}
           >
             <option value="SEMUA">Semua relasi</option>
-            {#each ModelsEnums.RelationLabelValues as relation}
+            {#each ModelsEnums.RelationLabelValues as relation (relation)}
               <option value={relation}>{relation}</option>
             {/each}
           </select>
@@ -622,7 +774,7 @@
             bind:value={pageState.view.chatTypeFilter}
           >
             <option value="SEMUA">Semua jenis</option>
-            {#each ModelsEnums.ChatTypeValues as chatType}
+            {#each ModelsEnums.ChatTypeValues as chatType (chatType)}
               <option value={chatType}>{chatTypeLabel(chatType)}</option>
             {/each}
           </select>
@@ -639,75 +791,64 @@
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto">
-      {#each visibleEntities as entity (entity.id)}
-        {@const latest = latestMessage(entity)}
-        {@const unseenWeight = entityUnseenWeight(entity)}
-        {@const seenWeight = entitySeenWeight(entity)}
-        {@const colorScore = entityColorScore(entity)}
-        {@const unseenUrgentCount = entityUnseenUrgentCount(entity)}
-        {@const hasUnseenUrgent = unseenUrgentCount > 0}
-        {@const hasAnyUrgent = entityHasAnyUrgent(entity)}
-        {@const accent = priorityStyle(colorScore, hasAnyUrgent ? ModelsEnums.Urgent : null)}
-        {@const weightBadge = priorityStyle(colorScore, null)}
-        {@const name = entity.display_name ?? entity.nomor ?? entity.wa_jid ?? 'Tanpa nama'}
-        {@const isSelected = !pageState.view.showScheduled && selectedEntity?.id === entity.id}
-        {@const unseenCount = entityUnseenCount(entity)}
+      {#each visibleSummaries as summary (summary.roomKey)}
+        {@const isSelected =
+          !pageState.view.showScheduled && selectedSummary?.roomKey === summary.roomKey}
 
         <button
           type="button"
           class="relative flex w-full cursor-pointer items-center gap-3 border-0 border-b border-[#f0f2f5] px-3 py-2.5 text-left transition-colors {isSelected
             ? 'bg-[#f0f2f5]'
             : 'bg-white hover:bg-[#f5f6f6]'}"
-          style:box-shadow={isSelected || hasAnyUrgent || colorScore >= 7
-            ? `inset 3px 0 0 ${accent.border}`
+          style:box-shadow={isSelected || summary.hasAnyUrgent || summary.colorScore >= 7
+            ? `inset 3px 0 0 ${summary.accent.border}`
             : 'none'}
-          onclick={() => pageState.selectRoom(entity.id ?? '')}
+          onclick={() => pageState.selectRoom(summary.roomKey)}
         >
           <span
             class="flex h-12 w-12 flex-none items-center justify-center rounded-full text-[15px] font-semibold text-white"
-            style:background-color={avatarBg(name)}
+            style:background-color={summary.avatarColor}
           >
-            {initials(name)}
+            {summary.avatarInitials}
           </span>
 
           <div class="flex min-w-0 flex-1 flex-col gap-0.5">
             <div class="flex items-center justify-between gap-2">
-              <b class="truncate text-[15px] font-medium text-[#111b21]">{name}</b>
+              <b class="truncate text-[15px] font-medium text-[#111b21]">{summary.name}</b>
               <span
-                class="flex-none text-[11px] {hasUnseenUrgent
+                class="flex-none text-[11px] {summary.hasUnseenUrgent
                   ? 'font-semibold text-[#b91c1c]'
                   : 'text-[#667781]'}"
               >
-                {clockLabel(latest?.created_at ?? null)}
+                {clockLabel(summary.latest?.message.created_at ?? null)}
               </span>
             </div>
 
             <div class="flex items-center justify-between gap-2">
               <span class="truncate text-[13px] text-[#667781]">
-                {#if latest?.is_from_me}
+                {#if summary.latest?.isFromMe}
                   <span class="mr-0.5 text-[#53bdeb]">✓✓</span>
                 {/if}
-                {latestPreview(entity)}
+                {summary.preview}
               </span>
-              {#if unseenCount > 0}
+              {#if summary.unseenCount > 0}
                 <span
-                  aria-label="{unseenCount} pesan belum dilihat"
                   class="flex h-5 min-w-[20px] flex-none items-center justify-center rounded-full px-1.5 text-[11px] font-semibold text-white"
-                  style:background-color={hasUnseenUrgent ? '#b91c1c' : '#008069'}
+                  style:background-color={summary.hasUnseenUrgent ? '#b91c1c' : '#008069'}
                 >
-                  {unseenCount}
+                  {summary.unseenCount}
                 </span>
               {/if}
             </div>
 
             <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-              {#if hasUnseenUrgent}
+              {#if summary.hasUnseenUrgent}
                 <span
                   class="rounded border border-[#b91c1c] bg-[#fee2e2] px-1.5 py-0.5 font-semibold text-[#7f1d1d]"
                 >
-                  URGENT ({unseenUrgentCount})
+                  URGENT ({summary.unseenUrgentCount})
                 </span>
-              {:else if hasAnyUrgent}
+              {:else if summary.hasAnyUrgent}
                 <span
                   class="rounded border border-[#b91c1c] bg-[#fee2e2] px-1.5 py-0.5 font-semibold text-[#7f1d1d] opacity-75"
                 >
@@ -715,27 +856,27 @@
                 </span>
               {/if}
 
-              {#if unseenWeight > 0}
+              {#if summary.unseenWeight > 0}
                 <span
                   class="rounded px-1.5 py-0.5 font-semibold"
-                  style:background-color={weightBadge.background}
-                  style:color={weightBadge.metadataColor}
-                  style:border={`1px solid ${weightBadge.border}`}
+                  style:background-color={summary.weightBadge.background}
+                  style:color={summary.weightBadge.metadataColor}
+                  style:border={`1px solid ${summary.weightBadge.border}`}
                 >
-                  Baru {unseenWeight}
+                  Baru {summary.unseenWeight}
                 </span>
               {/if}
 
-              {#if seenWeight > 0}
+              {#if summary.seenWeight > 0}
                 <span
                   class="rounded border border-[#d1d7db] bg-[#f0f2f5] px-1.5 py-0.5 font-medium text-[#667781]"
                 >
-                  Seen {seenWeight}
+                  Seen {summary.seenWeight}
                 </span>
               {/if}
 
               <span class="truncate font-medium text-[#667781]">
-                {entity.relation ?? 'UNKNOWN'} · {categoryOf(entity.kind)}
+                {summary.relation || 'UNKNOWN'} · {summary.category}
               </span>
             </div>
           </div>
@@ -769,7 +910,9 @@
           {#each scheduledChats as item (item.id)}
             <div class="flex flex-col gap-1.5 border-t border-[#f0f2f5] pt-2.5">
               <b class="text-[14px] text-[#111b21]">
-                {item.display_name ?? item.target_jid ?? 'Tujuan tidak diketahui'}
+                {cleanValue(item.display_name) ||
+                  cleanValue(item.target_jid) ||
+                  'Tujuan tidak diketahui'}
               </b>
               <span class="text-[12px] text-[#667781]">{dateLabel(item.scheduled_at)}</span>
               <span class="text-[13px] text-[#111b21]">{item.message_text ?? ''}</span>
@@ -808,8 +951,8 @@
             bind:value={pageState.view.scheduledForm.target}
           />
           <datalist id="chat-targets">
-            {#each entities as entity (entity.id)}
-              <option value={entity.display_name ?? entity.nomor ?? entity.wa_jid ?? ''}></option>
+            {#each entities as entity, index (`${entityRoomKey(entity, index)}-${index}`)}
+              <option value={entityDisplayName(entity, '')}></option>
             {/each}
           </datalist>
           <input
@@ -830,16 +973,8 @@
         </div>
       </div>
     </section>
-  {:else if selectedEntity}
-    {@const headerName =
-      selectedEntity.display_name ?? selectedEntity.nomor ?? selectedEntity.wa_jid ?? 'Chat'}
-    {@const headerUnseen = entityUnseenWeight(selectedEntity)}
-    {@const headerSeen = entitySeenWeight(selectedEntity)}
-    {@const headerColorScore = entityColorScore(selectedEntity)}
-    {@const headerUnseenUrgentCount = entityUnseenUrgentCount(selectedEntity)}
-    {@const headerHasUnseenUrgent = headerUnseenUrgentCount > 0}
-    {@const headerHasAnyUrgent = entityHasAnyUrgent(selectedEntity)}
-    {@const headerWeightStyle = priorityStyle(headerColorScore, null)}
+  {:else if selectedSummary}
+    {@const headerName = entityDisplayName(selectedSummary.entity, 'Chat')}
 
     <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-[#efeae2]">
       <header
@@ -848,26 +983,26 @@
         <div class="flex min-w-0 items-center gap-3">
           <span
             class="flex h-10 w-10 flex-none items-center justify-center rounded-full text-[13px] font-semibold text-white"
-            style:background-color={avatarBg(headerName)}
+            style:background-color={selectedSummary.avatarColor}
           >
-            {initials(headerName)}
+            {selectedSummary.avatarInitials}
           </span>
           <div class="min-w-0">
             <div class="truncate text-[15px] font-semibold text-[#111b21]">{headerName}</div>
             <div class="truncate text-[12px] text-[#667781]">
-              {selectedEntity.relation ?? 'UNKNOWN'} · {categoryOf(selectedEntity.kind)}
+              {selectedSummary.relation || 'UNKNOWN'} · {selectedSummary.category}
             </div>
           </div>
         </div>
 
         <div class="flex flex-none items-center gap-1.5">
-          {#if headerHasUnseenUrgent}
+          {#if selectedSummary.hasUnseenUrgent}
             <span
               class="rounded-full border border-[#b91c1c] bg-[#fee2e2] px-2.5 py-1 text-[11px] font-semibold text-[#7f1d1d]"
             >
-              URGENT ({headerUnseenUrgentCount})
+              URGENT ({selectedSummary.unseenUrgentCount})
             </span>
-          {:else if headerHasAnyUrgent}
+          {:else if selectedSummary.hasAnyUrgent}
             <span
               class="rounded-full border border-[#b91c1c] bg-[#fee2e2] px-2.5 py-1 text-[11px] font-semibold text-[#7f1d1d] opacity-75"
             >
@@ -875,21 +1010,21 @@
             </span>
           {/if}
 
-          {#if headerUnseen > 0}
+          {#if selectedSummary.unseenWeight > 0}
             <span
               class="rounded-full px-2.5 py-1 text-[11px] font-semibold"
-              style:background-color={headerWeightStyle.background}
-              style:color={headerWeightStyle.metadataColor}
-              style:border={`1px solid ${headerWeightStyle.border}`}
+              style:background-color={selectedSummary.weightBadge.background}
+              style:color={selectedSummary.weightBadge.metadataColor}
+              style:border={`1px solid ${selectedSummary.weightBadge.border}`}
             >
-              Baru {headerUnseen}
+              Baru {selectedSummary.unseenWeight}
             </span>
           {/if}
 
           <span
             class="rounded-full border border-[#d1d7db] bg-white px-2.5 py-1 text-[11px] font-medium text-[#667781]"
           >
-            Seen {headerSeen}
+            Seen {selectedSummary.seenWeight}
           </span>
         </div>
       </header>
@@ -899,7 +1034,7 @@
         class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-[6%] py-4"
         style="background-color:#efeae2;background-image:radial-gradient(rgba(11,20,26,0.045) 1px, transparent 1px);background-size:20px 20px;"
       >
-        {#each selectedMessages as item (item.message.id)}
+        {#each selectedMessages as item (item.key)}
           {#if item.showDayDivider && item.dayText}
             <div class="my-2 flex justify-center">
               <span
@@ -912,35 +1047,31 @@
 
           <div
             use:observeVisibleMessage={{ id: item.message.id, seen: item.seen }}
-            class="flex w-full items-end gap-2 {item.message.is_from_me
-              ? 'justify-end'
-              : 'justify-start'}"
+            class="flex w-full items-end gap-2 {item.isFromMe ? 'justify-end' : 'justify-start'}"
           >
-            {#if isGroupEntity(selectedEntity) && !item.message.is_from_me}
+            {#if selectedSummary.isGroup && !item.isFromMe}
+              {@const sender = senderLabel(item.message, item.isFromMe)}
               <span
-                aria-label="Inisial {senderLabel(item.message)}"
+                aria-label="Inisial {sender}"
                 class="mb-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-full text-[10px] font-bold text-white"
-                style:background-color={avatarBg(senderLabel(item.message))}
+                style:background-color={avatarBg(sender)}
               >
-                {initials(senderLabel(item.message))}
+                {initials(sender)}
               </span>
             {/if}
 
             <div
-              class="max-w-[74%] whitespace-pre-wrap break-words rounded-lg border px-2.5 pb-1.5 pt-1.5 text-[14px] leading-[1.35] shadow-[0_1px_0.5px_rgba(11,20,26,0.13)] {item
-                .message.is_from_me
+              class="max-w-[74%] whitespace-pre-wrap break-words rounded-lg border px-2.5 pb-1.5 pt-1.5 text-[14px] leading-[1.35] shadow-[0_1px_0.5px_rgba(11,20,26,0.13)] {item.isFromMe
                 ? 'rounded-tr-none'
                 : 'rounded-tl-none'}"
               style:background-color={item.bubbleStyle.background}
               style:border-color={item.bubbleStyle.border}
               style:color={item.bubbleStyle.color}
             >
-              {#if isGroupEntity(selectedEntity) && !item.message.is_from_me}
-                <div
-                  class="mb-0.5 text-[12px] font-semibold"
-                  style:color={avatarBg(senderLabel(item.message))}
-                >
-                  {senderLabel(item.message)}
+              {#if selectedSummary.isGroup && !item.isFromMe}
+                {@const sender = senderLabel(item.message, item.isFromMe)}
+                <div class="mb-0.5 text-[12px] font-semibold" style:color={avatarBg(sender)}>
+                  {sender}
                 </div>
               {/if}
 
@@ -1017,7 +1148,7 @@
                 </span>
                 <span class="inline-flex items-center gap-1 whitespace-nowrap">
                   <span>{clockLabel(item.message.created_at)}</span>
-                  {#if item.message.is_from_me}
+                  {#if item.isFromMe}
                     <svg
                       class="h-3.5 w-3.5"
                       viewBox="0 0 18 18"
@@ -1039,18 +1170,10 @@
         {:else}
           <div class="flex flex-1 items-center justify-center">
             <span class="rounded-lg bg-white/90 px-4 py-2 text-[13px] text-[#54656f] shadow-sm">
-              {messageLoadStatus === 'Memuat pesan...'
-                ? 'Memuat pesan...'
-                : 'Belum ada pesan tersimpan untuk chat ini.'}
+              Belum ada pesan tersimpan untuk chat ini.
             </span>
           </div>
         {/each}
-
-        {#if messageLoadStatus && messageLoadStatus !== 'Memuat pesan...'}
-          <p role="alert" class="m-0 text-center text-[12px] font-medium text-red-700">
-            {messageLoadStatus}
-          </p>
-        {/if}
       </div>
 
       <div class="flex h-[56px] flex-none items-center justify-center bg-[#f0f2f5] px-4">

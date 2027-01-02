@@ -21,7 +21,6 @@ import (
 	pg_models "Murot-pa/bot-whatsapp/internal/storage/postgres/models"
 )
 
-
 func (b *Bot) Pair(ctx context.Context, cancel context.CancelFunc, ws *websocket.Conn) (retErr error) {
 	start := time.Now()
 	IsFailed := true

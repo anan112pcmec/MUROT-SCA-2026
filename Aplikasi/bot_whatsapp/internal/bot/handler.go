@@ -101,6 +101,26 @@ func (b *Bot) Handler(ctx context.Context) {
 				return
 			}
 
+			// Helper untuk mengambil WaLid (khusus kontak: @lid atau @s.whatsapp.net)
+			var waLidPtr *string
+			if evt.JID.Server == types.HiddenUserServer {
+				lidVal := waJid
+				waLidPtr = &lidVal
+			} else if evt.JID.Server == types.DefaultUserServer {
+				if rawLid := strings.TrimSpace(evt.Action.GetLidJID()); rawLid != "" {
+					if parsedLid, err := types.ParseJID(rawLid); err == nil && parsedLid.Server == types.HiddenUserServer && strings.TrimSpace(parsedLid.User) != "" {
+						lidVal := parsedLid.ToNonAD().String()
+						waLidPtr = &lidVal
+					}
+				}
+				if waLidPtr == nil && b.Client != nil && b.Client.Store != nil && b.Client.Store.LIDs != nil {
+					if lidJID, err := b.Client.Store.LIDs.GetLIDForPN(ctx, evt.JID.ToNonAD()); err == nil && !lidJID.IsEmpty() && strings.TrimSpace(lidJID.User) != "" {
+						lidVal := lidJID.ToNonAD().String()
+						waLidPtr = &lidVal
+					}
+				}
+			}
+
 			// Ambil nama kontak (FullName -> FirstName -> Store Contacts)
 			name := strings.TrimSpace(evt.Action.GetFullName())
 			if name == "" {
@@ -132,6 +152,7 @@ func (b *Bot) Handler(ctx context.Context) {
 				newEntity := pg_models.ChatEntities{
 					UserID:      b.UserId,
 					WaJid:       &waJid,
+					WaLid:       waLidPtr,
 					Kind:        &kind,
 					DisplayName: &displayName,
 					Nomor:       nomorPtr,
@@ -149,15 +170,22 @@ func (b *Bot) Handler(ctx context.Context) {
 			// 3. KONTAK DIEDIT (sudah ada di ChatEntities)
 			// ==========================================
 			existing := ce[jidStr]
-			if existing.DisplayName != nil && *existing.DisplayName == displayName {
-				// Nama tidak berubah, tidak perlu update DB
+			nameSame := existing.DisplayName != nil && *existing.DisplayName == displayName
+			lidSame := waLidPtr == nil || (existing.WaLid != nil && strings.TrimSpace(*existing.WaLid) == *waLidPtr)
+			if nameSame && lidSame {
+				// Nama dan WaLid tidak berubah, tidak perlu update DB
 				return
+			}
+
+			if waLidPtr == nil {
+				waLidPtr = existing.WaLid
 			}
 
 			UpdatedEntity := pg_models.ChatEntities{
 				ID:          ce[jidStr].ID,
 				UserID:      b.UserId,
 				WaJid:       &waJid,
+				WaLid:       waLidPtr,
 				Kind:        &kind,
 				DisplayName: &displayName,
 				Nomor:       nomorPtr,
@@ -165,13 +193,10 @@ func (b *Bot) Handler(ctx context.Context) {
 				CreatedAt:   &now,
 				UpdatedAt:   &now,
 			}
-
 			if UpdatedEntity.Patch(ctx) != http.StatusOK {
 				fmt.Println("Gagal update data Contact [CONTACT][EDIT] Nama kontak diupdate:", waJid, "->", displayName)
 			}
-
 			fmt.Println("Berhasil [CONTACT][EDIT] Nama kontak diupdate:", waJid, "->", displayName)
-
 			return
 
 		case *events.Message:
@@ -198,14 +223,14 @@ func (b *Bot) Handler(ctx context.Context) {
 				case waE2E.ProtocolMessage_MESSAGE_EDIT:
 					editedRn := time.Now().String()
 					message.EditedAt = &editedRn
-					b.AppendMessage(ctx, &message)
+					go b.AppendMessage(ctx, &message)
 				case waE2E.ProtocolMessage_REVOKE:
-					b.GetDeleteMessage(ctx, &message)
+					go b.GetDeleteMessage(ctx, &message)
 				}
 				return
 			}
 
-			b.AppendMessage(ctx, &message)
+			go b.AppendMessage(ctx, &message)
 		}
 	})
 

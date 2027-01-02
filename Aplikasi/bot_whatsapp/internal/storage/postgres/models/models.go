@@ -227,6 +227,7 @@ type ChatEntities struct {
 	Awasi        *bool      `json:"awasi"`
 	CreatedAt    *time.Time `json:"created_at"`
 	UpdatedAt    *time.Time `json:"updated_at"`
+	WaLid        *string    `json:"wa_lid"`
 	Limit        *int       `json:"-"`
 } // Passed
 func (ChatEntities) CoreApiEndpointName() string {

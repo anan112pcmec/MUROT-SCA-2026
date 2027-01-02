@@ -194,7 +194,7 @@ func (PrivacyRelationExclusion) TableName() string { return "privacy_relation_ex
 // 11. chat_entities (kontak / grup / komunitas); wa_jid unik per users
 type ChatEntities struct {
 	ID           uuid.UUID  `gorm:"type:uuid;primaryKey" json:"id"`
-	UserID       uuid.UUID  `gorm:"column:user_id;type:uuid;not null;uniqueIndex:uq_chat_entities_Users_jid" json:"user_id"`
+	UserID       uuid.UUID  `gorm:"column:user_id;type:uuid;not null;uniqueIndex:uq_chat_entities_Users_jid;uniqueIndex:uq_chat_entities_users_lid" json:"user_id"`
 	Users        *Users     `gorm:"foreignKey:UserID;references:ID;constraint:OnDelete:CASCADE" json:"-"`
 	WaJid        *string    `gorm:"column:wa_jid;type:text;not null;uniqueIndex:uq_chat_entities_Users_jid" json:"wa_jid"`
 	Kind         *string    `gorm:"column:kind;type:chat_kind" json:"kind"`
@@ -206,6 +206,7 @@ type ChatEntities struct {
 	Awasi        *bool      `gorm:"column:awasi;type:bool;not null;default:true" json:"awasi"`
 	CreatedAt    *time.Time `gorm:"autoCreateTime" json:"created_at"`
 	UpdatedAt    *time.Time `gorm:"autoUpdateTime" json:"updated_at"`
+	WaLid        *string    `gorm:"column:wa_lid;type:text;uniqueIndex:uq_chat_entities_users_lid" json:"wa_lid"`
 }
 
 func (ChatEntities) TableName() string { return "chat_entities" }

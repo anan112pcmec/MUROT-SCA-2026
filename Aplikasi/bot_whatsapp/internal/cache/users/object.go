@@ -20,7 +20,7 @@ type UserData struct {
 	Mutex              sync.RWMutex
 	Users              *pg_models.Users
 	PhoneNumberChanged chan string
-	PairingCode string 
+	PairingCode        string
 	Settings           *pg_models.UserSettings
 	ConstraintPrompt   *pg_models.UserConstraintPrompt
 	ChatEntities       map[string]*pg_models.ChatEntities
@@ -723,6 +723,12 @@ func (u *UserData) UpdateChatEntities(c *pg_models.ChatEntities) int {
 		assign.UpdatedAt = c.UpdatedAt
 	} else {
 		assign.UpdatedAt = existing.UpdatedAt
+	}
+
+	if c.WaLid != nil {
+		assign.WaLid = c.WaLid
+	} else {
+		assign.WaLid = existing.WaLid
 	}
 
 	u.ChatEntities[waJid] = &assign

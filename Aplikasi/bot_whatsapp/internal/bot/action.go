@@ -19,7 +19,6 @@ import (
 	websocket_event "Murot-pa/bot-whatsapp/internal/server/websocket/event"
 	ms_models "Murot-pa/bot-whatsapp/internal/storage/meilisearch/models"
 	pg_models "Murot-pa/bot-whatsapp/internal/storage/postgres/models"
-
 )
 
 func (b *Bot) GetAllChatting(ctx context.Context) ([]pg_models.ChatEntities, error) {
@@ -114,11 +113,24 @@ func (b *Bot) GetAllChatting(ctx context.Context) ([]pg_models.ChatEntities, err
 				nomor = strPtr(userPart)
 			}
 
+			var waLid *string
+			if serverPart == types.HiddenUserServer {
+				waLid = strPtr(jidStr)
+			} else if serverPart == types.DefaultUserServer && b.Client.Store.LIDs != nil {
+				lidJID, err := b.Client.Store.LIDs.GetLIDForPN(ctx, types.NewJID(userPart, types.DefaultUserServer))
+				if err != nil {
+					log.Printf("[Bot.GetAllChatting] [1/2] WARN: GetLIDForPN gagal user_id=%s jid=%s err=%v", userIDStr, jidStr, err)
+				} else if !lidJID.IsEmpty() && strings.TrimSpace(lidJID.User) != "" {
+					waLid = strPtr(lidJID.ToNonAD().String())
+				}
+			}
+
 			seen[jidStr] = struct{}{}
 			result = append(result, pg_models.ChatEntities{
 				ID:          uuid.New(),
 				UserID:      b.UserId,
 				WaJid:       strPtr(jidStr),
+				WaLid:       waLid,
 				Kind:        strPtr(kind),
 				DisplayName: strPtr(displayName),
 				Nomor:       nomor,
@@ -179,6 +191,7 @@ func (b *Bot) GetAllChatting(ctx context.Context) ([]pg_models.ChatEntities, err
 			Awasi:       resolveAwasi(jidStr),
 			CreatedAt:   &now,
 			UpdatedAt:   &now,
+			WaLid:       nil,
 		})
 		groupAdded++
 	}

@@ -889,6 +889,7 @@ func (s *Server) getChatEntity(c *fiber.Ctx) error {
 		Awasi:        helper.BoolOrNil(c.Query("awasi")),
 		CreatedAt:    helper.TimestampOrNil(c.Query("created_at")),
 		UpdatedAt:    helper.TimestampOrNil(c.Query("updated_at")),
+		WaLid:        helper.StringOrNil(c.Query("wa_lid")),
 	}
 	fmt.Println("Data ChatEntities: ", data)
 	limit := c.QueryInt("limit", 0)
